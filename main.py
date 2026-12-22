@@ -100,21 +100,19 @@ def add_captions_to_image(img_path, text):
     img.save(img_path, "JPEG", quality=92)
 
 def create_scene_image(prompt, out_img):
-    full_prompt = f"{prompt}, 3D semi-realistic Korean drama animation style, cinematic lighting, 8k, vertical 9:16, no text"
-    try:
-        resp = client.models.generate_content(
-            model="gemini-3.5-flash-image",
-            contents=full_prompt,
-            config=types.GenerateContentConfig(
-                response_modalities=["IMAGE"],
-                image_config=types.ImageConfig(aspect_ratio="9:16")
-            )
-        )
-        for part in resp.candidates[0].content.parts:
-            if part.inline_data:
-                with open(out_img, "wb") as f:
-                    f.write(part.inline_data.data)
-                return
+    full_prompt = f"{prompt}, 3D semi-realistic Korean drama animation style, cinematic lighting, 8k, vertical 9:16 portrait format, no text"
+    resp = client.models.generate_content(
+        model="gemini-2.5-flash-image",
+        contents=full_prompt,
+        config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
+    )
+    for part in resp.candidates[0].content.parts:
+        if part.inline_data:
+            with open(out_img, "wb") as f:
+                f.write(part.inline_data.data)
+            return
+    raise RuntimeError("Rasm yaratib bo'lmadi")
+
     except Exception:
         result = client.models.generate_images(
             model="imagen-3.0-generate-002",
