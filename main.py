@@ -231,3 +231,41 @@ HTML_PAGE = (
     "{% if running %}<meta http-equiv='refresh' content='5'>{% endif %}"
     "<style>body{font-family:sans-serif;background:#12121a;color:white;text-align:center;padding:40px 20px}"
     ".card{max-width:500px;margin:auto;background:#1e1e2e;padding:30px;border-radius:16px}"
+    "button{background:#ff477e;color:white;border:none;padding:15px 25px;font-size:16px;border-radius:10px;cursor:pointer;font-weight:bold}"
+    "button:disabled{background:#555;cursor:not-allowed}"
+    "a.dl{display:inline-block;margin-top:20px;background:#00b4d8;color:white;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold}</style>"
+    "</head><body><div class='card'><h2>K-Pop Drama Studio (English)</h2>"
+    "<p>Next Episode: <b>{{ episode }} / 40</b></p>"
+    "<form action='/generate' method='post'><button type='submit' {% if running %}disabled{% endif %}>"
+    "{% if running %}Working... Please wait{% else %}Generate Dynamic Episode{% endif %}</button></form>"
+    "{% if message %}<p style='margin-top:20px;color:#90be6d'>{{ message }}</p>{% endif %}"
+    "{% if has_video and not running %}<a class='dl' href='/download'>Download Ready Video (.mp4)</a>{% endif %}"
+    "</div></body></html>"
+)
+@app.route("/", methods=["GET"])
+def index():
+    state = load_state()
+    return render_template_string(
+        HTML_PAGE,
+        episode=state["episode"],
+        has_video=os.path.exists(LATEST_VIDEO),
+        running=STATUS["running"],
+        message=STATUS["message"]
+    )
+@app.route("/generate", methods=["GET", "POST"])
+def generate():
+    if not STATUS["running"]:
+        STATUS["running"] = True
+        STATUS["message"] = "Starting dynamic episode..."
+        threading.Thread(target=build_episode_worker, daemon=True).start()
+    return redirect(url_for("index"))
+
+@app.route("/download", methods=["GET"])
+def download():
+    if os.path.exists(LATEST_VIDEO):
+        return send_file(LATEST_VIDEO, as_attachment=True)
+    return "Video not found", 404
+
+port = int(os.environ.get("PORT", 10000))
+app.run(host="0.0.0.0", port=port)
+
