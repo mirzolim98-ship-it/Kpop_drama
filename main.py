@@ -61,7 +61,7 @@ def generate_script(episode, last_summary):
         "Return ONLY valid JSON with keys: title, summary, and scenes (list of 6 objects with narration and image_prompt)."
     )
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=prompt,
         config={"response_mime_type": "application/json"},
     )
