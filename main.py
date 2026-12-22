@@ -14,12 +14,11 @@ from google.genai import types
 
 app = Flask(__name__)
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 STATE_FILE = "episode_state.json"
 LATEST_VIDEO = "latest_kpop_drama.mp4"
-
 STATUS = {"running": False, "message": ""}
 
 CHARACTER_BIBLE = (
@@ -61,21 +60,17 @@ def generate_script(episode, last_summary):
         "Create a fast-paced 32-36 second vertical short drama script divided into exactly 8 dynamic scenes (4 seconds per scene).\n"
         "Return ONLY valid JSON with keys: title, summary, and scenes (list of 8 objects with narration (8-12 words max) and image_prompt)."
     )
-    models_to_try = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
-    last_err = None
-    for model_name in models_to_try:
-        for attempt in range(3):
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config={"response_mime_type": "application/json"},
-                )
-                return json.loads(response.text.strip())
-            except Exception as e:
-                last_err = e
-                time.sleep(3)
-    raise last_err
+    for model_name in ["gemini-2.5-flash", "gemini-2.5-flash-lite"]:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config={"response_mime_type": "application/json"},
+            )
+            return json.loads(response.text.strip())
+        except Exception:
+            time.sleep(2)
+    raise RuntimeError("Ssenariy yozishda xatolik yuz berdi")
 
 async def generate_tts(text, out_audio):
     communicate = edge_tts.Communicate(text, "en-US-AvaNeural", rate="+8%")
@@ -101,9 +96,23 @@ def add_captions_to_image(img_path, text):
         y_text += h + 22
     img.save(img_path, "JPEG", quality=92)
 
-def download_image(prompt, out_img):
-    full_prompt = f"{prompt}, 3D semi-realistic Korean drama style, cinematic lighting, 8k, vertical 9:16, no text"
+def create_scene_image(prompt, out_img):
+    full_prompt = f"{prompt}, 3D semi-realistic Korean drama animation style, cinematic lighting, 8k, vertical 9:16, no text"
     try:
+        resp = client.models.generate_content(
+            model="gemini-3.5-flash-image",
+            contents=full_prompt,
+            config=types.GenerateContentConfig(
+                response_modalities=["IMAGE"],
+                image_config=types.ImageConfig(aspect_ratio="9:16")
+            )
+        )
+        for part in resp.candidates[0].content.parts:
+            if part.inline_data:
+                with open(out_img, "wb") as f:
+                    f.write(part.inline_data.data)
+                return
+    except Exception:
         result = client.models.generate_images(
             model="imagen-3.0-generate-002",
             prompt=full_prompt,
@@ -117,17 +126,6 @@ def download_image(prompt, out_img):
             with open(out_img, "wb") as f:
                 f.write(img.image.image_bytes)
             return
-    except Exception:
-        resp = client.models.generate_content(
-            model="gemini-2.5-flash-image",
-            contents=full_prompt,
-            config=types.GenerateContentConfig(response_modalities=["IMAGE"])
-        )
-        for part in resp.candidates[0].content.parts:
-            if part.inline_data:
-                with open(out_img, "wb") as f:
-                    f.write(part.inline_data.data)
-                return
     raise RuntimeError("Rasm yaratib bo'lmadi")
 
 def get_audio_duration(ffmpeg_exe, audio_path):
@@ -153,7 +151,7 @@ def build_episode_worker():
     global STATUS
     try:
         if not client:
-            STATUS["message"] = "Error: GEMINI_API_KEY not found!"
+            STATUS["message"] = "Error: GEMINI_API_KEY topilmadi!"
             STATUS["running"] = False
             return
 
@@ -168,12 +166,12 @@ def build_episode_worker():
         clip_files = []
 
         for idx, scene in enumerate(script_data["scenes"][:8]):
-            STATUS["message"] = f"Creating dynamic scene {idx + 1} of 8..."
+            STATUS["message"] = f"Creating scene {idx + 1} of 8..."
             img_path = f"temp_img_{idx}.jpg"
             aud_path = f"temp_aud_{idx}.mp3"
             clip_path = f"temp_clip_{idx}.mp4"
 
-            download_image(scene["image_prompt"], img_path)
+            create_scene_image(scene["image_prompt"], img_path)
             add_captions_to_image(img_path, scene["narration"])
             asyncio.run(generate_tts(scene["narration"], aud_path))
 
@@ -231,41 +229,3 @@ HTML_PAGE = (
     "{% if running %}<meta http-equiv='refresh' content='5'>{% endif %}"
     "<style>body{font-family:sans-serif;background:#12121a;color:white;text-align:center;padding:40px 20px}"
     ".card{max-width:500px;margin:auto;background:#1e1e2e;padding:30px;border-radius:16px}"
-    "button{background:#ff477e;color:white;border:none;padding:15px 25px;font-size:16px;border-radius:10px;cursor:pointer;font-weight:bold}"
-    "button:disabled{background:#555;cursor:not-allowed}"
-    "a.dl{display:inline-block;margin-top:20px;background:#00b4d8;color:white;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold}</style>"
-    "</head><body><div class='card'><h2>K-Pop Drama Studio (English)</h2>"
-    "<p>Next Episode: <b>{{ episode }} / 40</b></p>"
-    "<form action='/generate' method='post'><button type='submit' {% if running %}disabled{% endif %}>"
-    "{% if running %}Working... Please wait{% else %}Generate Dynamic Episode{% endif %}</button></form>"
-    "{% if message %}<p style='margin-top:20px;color:#90be6d'>{{ message }}</p>{% endif %}"
-    "{% if has_video and not running %}<a class='dl' href='/download'>Download Ready Video (.mp4)</a>{% endif %}"
-    "</div></body></html>"
-)
-@app.route("/", methods=["GET"])
-def index():
-    state = load_state()
-    return render_template_string(
-        HTML_PAGE,
-        episode=state["episode"],
-        has_video=os.path.exists(LATEST_VIDEO),
-        running=STATUS["running"],
-        message=STATUS["message"]
-    )
-@app.route("/generate", methods=["GET", "POST"])
-def generate():
-    if not STATUS["running"]:
-        STATUS["running"] = True
-        STATUS["message"] = "Starting dynamic episode..."
-        threading.Thread(target=build_episode_worker, daemon=True).start()
-    return redirect(url_for("index"))
-
-@app.route("/download", methods=["GET"])
-def download():
-    if os.path.exists(LATEST_VIDEO):
-        return send_file(LATEST_VIDEO, as_attachment=True)
-    return "Video not found", 404
-
-port = int(os.environ.get("PORT", 10000))
-app.run(host="0.0.0.0", port=port)
-
