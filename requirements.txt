@@ -3,3 +3,6 @@ google-genai
 edge-tts
 imageio-ffmpeg
 Pillow
+google-api-python-client
+google-auth
+google-auth-oauthlib
