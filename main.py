@@ -3,9 +3,11 @@ import json
 import time
 import asyncio
 import threading
+import textwrap
 import subprocess
 import edge_tts
 import imageio_ffmpeg
+from PIL import Image, ImageDraw, ImageFont
 from flask import Flask, render_template_string, send_file, redirect, url_for
 from google import genai
 from google.genai import types
@@ -56,10 +58,10 @@ def generate_script(episode, last_summary):
         f"Current Story Arc: {arc}\n"
         f"Previous Episode Summary: {last_summary}\n"
         f"{CHARACTER_BIBLE}\n\n"
-        "Create a gripping 35-40 second vertical short drama script divided into exactly 6 scenes (about 6 seconds per scene).\n"
-        "Return ONLY valid JSON with keys: title, summary, and scenes (list of 6 objects with narration and image_prompt)."
+        "Create a fast-paced 32-36 second vertical short drama script divided into exactly 8 dynamic scenes (4 seconds per scene).\n"
+        "Return ONLY valid JSON with keys: title, summary, and scenes (list of 8 objects with narration (8-12 words max) and image_prompt)."
     )
-    models_to_try = ["gemini-3.5-flash-lite" "gemini-2.5-flash-lite"]
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite"]
     last_err = None
     for model_name in models_to_try:
         for attempt in range(3):
@@ -76,10 +78,30 @@ def generate_script(episode, last_summary):
     raise last_err
 
 async def generate_tts(text, out_audio):
-    communicate = edge_tts.Communicate(text, "en-US-AvaNeural", rate="+5%")
+    communicate = edge_tts.Communicate(text, "en-US-AvaNeural", rate="+8%")
     await communicate.save(out_audio)
 
-def download_image(prompt, out_img, seed):
+def add_captions_to_image(img_path, text):
+    img = Image.open(img_path).convert("RGB").resize((720, 1280))
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 40)
+    except Exception:
+        font = ImageFont.load_default()
+
+    lines = textwrap.wrap(text.upper(), width=24)
+    y_text = 880
+    for line in lines:
+        bbox = draw.textbbox((0, 0), line, font=font)
+        w = bbox[2] - bbox[0]
+        h = bbox[3] - bbox[1]
+        x = (720 - w) / 2
+        draw.rectangle([x - 16, y_text - 8, x + w + 16, y_text + h + 12], fill=(0, 0, 0))
+        draw.text((x, y_text), line, font=font, fill=(255, 225, 50))
+        y_text += h + 22
+    img.save(img_path, "JPEG", quality=92)
+
+def download_image(prompt, out_img):
     full_prompt = f"{prompt}, 3D semi-realistic Korean drama style, cinematic lighting, 8k, vertical 9:16, no text"
     try:
         result = client.models.generate_images(
@@ -116,7 +138,16 @@ def get_audio_duration(ffmpeg_exe, audio_path):
             t = line.split("Duration:")[1].split(",")[0].strip()
             h, m, s = t.split(":")
             return float(h) * 3600 + float(m) * 60 + float(s)
-    return 6.0
+    return 4.0
+
+def get_motion_filter(idx, frames):
+    mode = idx % 3
+    if mode == 0:
+        return f"scale=1080:1920,zoompan=z='min(zoom+0.0025,1.25)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280"
+    elif mode == 1:
+        return f"scale=1080:1920,zoompan=z='if(lte(zoom,1.0),1.25,max(1.001,zoom-0.0025))':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280"
+    else:
+        return f"scale=1080:1920,zoompan=z=1.18:d={frames}:x='(iw-iw/zoom)*(on/{max(frames,1)})':y='ih/2-(ih/zoom/2)':s=720x1280"
 
 def build_episode_worker():
     global STATUS
@@ -136,23 +167,25 @@ def build_episode_worker():
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
         clip_files = []
 
-        for idx, scene in enumerate(script_data["scenes"][:6]):
-            STATUS["message"] = f"Creating scene {idx + 1} of 6..."
+        for idx, scene in enumerate(script_data["scenes"][:8]):
+            STATUS["message"] = f"Creating dynamic scene {idx + 1} of 8..."
             img_path = f"temp_img_{idx}.jpg"
             aud_path = f"temp_aud_{idx}.mp3"
             clip_path = f"temp_clip_{idx}.mp4"
 
-            download_image(scene["image_prompt"], img_path, seed=ep * 100 + idx)
+            download_image(scene["image_prompt"], img_path)
+            add_captions_to_image(img_path, scene["narration"])
             asyncio.run(generate_tts(scene["narration"], aud_path))
 
-            dur = get_audio_duration(ffmpeg_exe, aud_path) + 0.3
+            dur = get_audio_duration(ffmpeg_exe, aud_path) + 0.15
             frames = int(dur * 25)
+            vf_filter = get_motion_filter(idx, frames)
 
             cmd = [
                 ffmpeg_exe, "-y",
                 "-loop", "1", "-i", img_path,
                 "-i", aud_path,
-                "-vf", f"scale=720:1280,zoompan=z='min(zoom+0.0012,1.15)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280",
+                "-vf", vf_filter,
                 "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-shortest", "-r", "25",
                 clip_path
@@ -198,32 +231,3 @@ HTML_PAGE = (
     "{% if running %}<meta http-equiv='refresh' content='5'>{% endif %}"
     "<style>body{font-family:sans-serif;background:#12121a;color:white;text-align:center;padding:40px 20px}"
     ".card{max-width:500px;margin:auto;background:#1e1e2e;padding:30px;border-radius:16px}"
-    "button{background:#ff477e;color:white;border:none;padding:15px 25px;font-size:16px;border-radius:10px;cursor:pointer;font-weight:bold}"
-    "button:disabled{background:#555;cursor:not-allowed}"
-    "a.dl{display:inline-block;margin-top:20px;background:#00b4d8;color:white;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold}</style>"
-    "</head><body><div class='card'><h2>K-Pop Drama Studio (English)</h2>"
-    "<p>Next Episode: <b>{{ episode }} / 40</b></p>"
-    "<form action='/generate' method='post'><button type='submit' {% if running %}disabled{% endif %}>"
-    "{% if running %}Working... Please wait{% else %}Generate New Episode (35-40 sec){% endif %}</button></form>"
-    "{% if message %}<p style='margin-top:20px;color:#90be6d'>{{ message }}</p>{% endif %}"
-    "{% if has_video and not running %}<a class='dl' href='/download'>Download Ready Video (.mp4)</a>{% endif %}"
-    "</div></body></html>"
-)
-
-@app.route("/generate", methods=["GET", "POST"])
-def generate():
-    if not STATUS["running"]:
-        STATUS["running"] = True
-        STATUS["message"] = "Starting episode generation..."
-        threading.Thread(target=build_episode_worker, daemon=True).start()
-    return redirect(url_for("index"))
-
-@app.route("/download", methods=["GET"])
-def download():
-    if os.path.exists(LATEST_VIDEO):
-        return send_file(LATEST_VIDEO, as_attachment=True)
-    return "Video not found", 404
-
-port = int(os.environ.get("PORT", 10000))
-app.run(host="0.0.0.0", port=port)
-
