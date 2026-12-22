@@ -9,7 +9,7 @@ import imageio_ffmpeg
 from flask import Flask, render_template_string, send_file
 from google import genai
 
-app = Flask(name)
+app = Flask(__name__)
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
@@ -17,14 +17,14 @@ client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 STATE_FILE = "episode_state.json"
 LATEST_VIDEO = "latest_kpop_drama.mp4"
 
-CHARACTER_BIBLE = """
-Style: High-end 3D semi-realistic Korean drama animation, Unreal Engine 5 render, dramatic cinematic lighting, vertical 9:16 aspect ratio.
-Characters:
-1. Ji-hoon (Poor Courier): Young handsome Korean man, messy dark brown hair, wearing a dark grey bomber jacket with teal collar, white t-shirt, dark grey trousers, and a large teal delivery backpack with a reflective stripe.
-2. Ji-hoon (Rich Heir - from Ep 19+): Same handsome Korean man, styled wavy dark hair, wearing a luxury tailored navy blue suit, light blue dress shirt, black leather shoes.
-3. Ha-na (Trainee Girl): Pretty young Korean woman, long wavy brown hair, wearing a cream puff-sleeve blouse with a purple ribbon bow, purple-and-white plaid pleated mini skirt, white socks and sneakers.
-4. Tae-min (Rich Rival): Arrogant handsome Korean man, sharp parted black hair, wearing an expensive dark navy designer suit and luxury watch.
-"""
+CHARACTER_BIBLE = (
+    "Style: High-end 3D semi-realistic Korean drama animation, Unreal Engine 5 render, dramatic cinematic lighting, vertical 9:16 aspect ratio. "
+    "Characters: "
+    "1. Ji-hoon (Poor Courier): Young handsome Korean man, messy dark brown hair, wearing a dark grey bomber jacket with teal collar, white t-shirt, dark grey trousers, and a large teal delivery backpack with a reflective stripe. "
+    "2. Ji-hoon (Rich Heir - from Ep 19+): Same handsome Korean man, styled wavy dark hair, wearing a luxury tailored navy blue suit, light blue dress shirt, black leather shoes. "
+    "3. Ha-na (Trainee Girl): Pretty young Korean woman, long wavy brown hair, wearing a cream puff-sleeve blouse with a purple ribbon bow, purple-and-white plaid pleated mini skirt, white socks and sneakers. "
+    "4. Tae-min (Rich Rival): Arrogant handsome Korean man, sharp parted black hair, wearing an expensive dark navy designer suit and luxury watch."
+)
 
 def load_state():
     if os.path.exists(STATE_FILE):
@@ -48,39 +48,26 @@ def get_story_arc(ep):
 
 def generate_script(episode, last_summary):
     arc = get_story_arc(episode)
-    prompt = f"""
-You are a viral K-pop vertical drama screenwriter. Write Episode {episode} of 40 in English.
-Current Story Arc: {arc}
-Previous Episode Summary: {last_summary}
-{CHARACTER_BIBLE}
-
-Create a gripping 35-40 second vertical short drama script divided into exactly 6 scenes (about 6 seconds per scene).
-Return ONLY valid JSON in this exact format without markdown blocks:
-{{
-  "title": "Episode {episode}: Catchy Dramatic Title",
-  "summary": "1-sentence summary of what happened for the next episode",
-  "scenes": [
-    {{
-      "narration": "Short dramatic English narration or dialogue line (12-16 words max)",
-      "image_prompt": "Detailed visual description of the scene including exact character clothing/appearance from the Character Bible, emotion, Korean setting, vertical 9:16"
-    }}
-  ]
-}}
-"""
+    prompt = (
+        f"You are a viral K-pop vertical drama screenwriter. Write Episode {episode} of 40 in English.\n"
+        f"Current Story Arc: {arc}\n"
+        f"Previous Episode Summary: {last_summary}\n"
+        f"{CHARACTER_BIBLE}\n\n"
+        "Create a gripping 35-40 second vertical short drama script divided into exactly 6 scenes (about 6 seconds per scene).\n"
+        "Return ONLY valid JSON with keys: title, summary, and scenes (list of 6 objects with narration and image_prompt)."
+    )
     response = client.models.generate_content(
         model="gemini-2.5-flash",
         contents=prompt,
+        config={"response_mime_type": "application/json"},
     )
-    raw = response.text.strip()
-    if raw.startswith("
-        raw = raw.split("\n", 1).rsplit("
-", 1)[0].strip()
-    return json.loads(raw)
+    return json.loads(response.text.strip())
 
 async def generate_tts(text, out_audio):
     communicate = edge_tts.Communicate(text, "en-US-AvaNeural", rate="+5%")
     await communicate.save(out_audio)
-[22.12.2026 10:30] Mirzaolim Mamajonov: def download_image(prompt, out_img, seed):
+
+def download_image(prompt, out_img, seed):
     full_prompt = f"{prompt}, 3D semi-realistic K-drama style, cinematic lighting, 8k, no text, no watermark"
     encoded = urllib.parse.quote(full_prompt)
     url = f"https://pollinations.ai{encoded}?width=720&height=1280&seed={seed}&nologo=true&model=flux"
@@ -101,7 +88,7 @@ def get_audio_duration(ffmpeg_exe, audio_path):
 
 def build_episode_video():
     if not client:
-        return False, "GEMINI_API_KEY kiritilmagan!"
+        return False, "GEMINI_API_KEY not found!"
 
     state = load_state()
     ep = state["episode"]
@@ -173,22 +160,23 @@ HTML_PAGE = """
 </head>
 <body>
     <div class="card">
-        <h2>🎬 K-Pop Drama Studio (English)</h2>
-        <p>Keyingi navbatdagi qism: <b>{{ episode }}-qism / 40</b></p>
+        <h2>K-Pop Drama Studio (English)</h2>
+        <p>Next Episode: <b>{{ episode }} / 40</b></p>
         <form action="/generate" method="post">
-            <button type="submit">✨ Yangi qism yaratish (35-40 sek)</button>
+            <button type="submit">Generate New Episode (35-40 sec)</button>
         </form>
         {% if message %}
             <p style="margin-top:20px; color:#90be6d;">{{ message }}</p>
         {% endif %}
         {% if has_video %}
-            <a class="dl" href="/download">⬇️ Tayyor videoni yuklab olish (.mp4)</a>
+            <a class="dl" href="/download">Download Ready Video (.mp4)</a>
         {% endif %}
     </div>
 </body>
 </html>
 """
-[22.12.2026 10:30] Mirzaolim Mamajonov: @app.route("/", methods=["GET"])
+
+@app.route("/", methods=["GET"])
 def index():
     state = load_state()
     return render_template_string(HTML_PAGE, episode=state["episode"], has_video=os.path.exists(LATEST_VIDEO), message=None)
@@ -203,8 +191,8 @@ def generate():
 def download():
     if os.path.exists(LATEST_VIDEO):
         return send_file(LATEST_VIDEO, as_attachment=True)
-    return "Video topilmadi", 404
+    return "Video not found", 404
 
-if name == "main":
+if __name__ == "__main__":
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
