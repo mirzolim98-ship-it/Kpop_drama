@@ -1,197 +1,512 @@
-import os
-import json
-import time
 import asyncio
-import threading
-import textwrap
+import json
+import math
+import os
+import re
 import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
 import edge_tts
 import imageio_ffmpeg
-from PIL import Image, ImageDraw, ImageFont
-from flask import Flask, render_template_string, send_file, redirect, url_for
+from flask import Flask, redirect, render_template_string, send_file, url_for
 from google import genai
 from google.genai import types
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
 
 app = Flask(__name__)
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get("DATA_DIR", str(BASE_DIR))).resolve()
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-STATE_FILE = "episode_state.json"
-LATEST_VIDEO = "latest_kpop_drama.mp4"
+STATE_FILE = DATA_DIR / "episode_state.json"
+LATEST_VIDEO = DATA_DIR / "latest_kpop_drama.mp4"
+
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+SCRIPT_MODEL = os.environ.get("GEMINI_SCRIPT_MODEL", "gemini-2.5-flash")
+IMAGE_MODEL = os.environ.get("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
+
+WIDTH = 720
+HEIGHT = 1280
+FPS = 25
+SCENE_COUNT = 8
+TOTAL_EPISODES = 40
+VOICE = "en-US-AvaNeural"
+
+STATE_LOCK = threading.Lock()
 STATUS = {"running": False, "message": ""}
 
-CHARACTER_BIBLE = (
-    "Style: High-end 3D semi-realistic Korean drama animation, Unreal Engine 5 render, dramatic cinematic lighting, vertical 9:16 aspect ratio. "
-    "Characters: "
-    "1. Ji-hoon (Poor Courier): Young handsome Korean man, messy dark brown hair, wearing a dark grey bomber jacket with teal collar, white t-shirt, dark grey trousers, and a large teal delivery backpack with a reflective stripe. "
-    "2. Ji-hoon (Rich Heir - from Ep 19+): Same handsome Korean man, styled wavy dark hair, wearing a luxury tailored navy blue suit, light blue dress shirt, black leather shoes. "
-    "3. Ha-na (Trainee Girl): Pretty young Korean woman, long wavy brown hair, wearing a cream puff-sleeve blouse with a purple ribbon bow, purple-and-white plaid pleated mini skirt, white socks and sneakers. "
-    "4. Tae-min (Rich Rival): Arrogant handsome Korean man, sharp parted black hair, wearing an expensive dark navy designer suit and luxury watch."
+INITIAL_SUMMARY = (
+    "Ji-hoon is an orphan who works as a delivery rider to support "
+    "his girlfriend Ha-na's dream of becoming a K-pop idol."
 )
 
+CHARACTER_BIBLE = (
+    "Visual style: cinematic 3D semi-realistic Korean drama animation, "
+    "expressive faces, natural proportions, vertical 9:16. "
+    "Ji-hoon, episodes 1–18: young Korean courier with messy dark brown hair, "
+    "a dark gray bomber jacket with a teal collar, a white T-shirt, "
+    "dark gray trousers, and a large teal delivery backpack. "
+    "Ji-hoon, episodes 19–40: the same man with styled wavy dark hair, "
+    "a tailored navy suit, a light blue shirt, and black leather shoes. "
+    "Ha-na: young Korean woman with long wavy brown hair, a cream puff-sleeve "
+    "blouse with a purple ribbon bow, a purple plaid pleated skirt, "
+    "white socks, and sneakers. "
+    "Tae-min: Korean agency heir with sharp parted black hair, "
+    "a dark navy designer suit, and a luxury watch."
+)
+
+
 def load_state():
-    if os.path.exists(STATE_FILE):
-        with open(STATE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {"episode": 1, "last_summary": "Story begins. Ji-hoon works tirelessly as a poor orphan delivery rider to support his girlfriend Ha-na's K-pop trainee dream."}
+    if not STATE_FILE.exists():
+        return {"episode": 1, "last_summary": INITIAL_SUMMARY}
 
-def save_state(state):
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
+    with STATE_FILE.open(encoding="utf-8") as file:
+        state = json.load(file)
 
-def get_story_arc(ep):
-    if ep <= 10:
-        return "Arc 1 (Episodes 1-10): Poor orphan courier Ji-hoon sacrifices everything to pay for Ha-na's K-pop training. Ha-na genuinely loves him."
-    elif ep <= 18:
-        return "Arc 2 (Episodes 11-18): Ha-na debuts and becomes famous. Tempted by wealth, she betrays poor Ji-hoon and leaves him for rich agency heir Tae-min."
-    elif ep <= 28:
-        return "Arc 3 (Episodes 19-28): Heartbroken Ji-hoon discovers his biological parents are billionaire owners of Korea's biggest entertainment empire. He transforms into a wealthy heir in a navy suit."
-    else:
-        return "Arc 4 (Episodes 29-40): Ji-hoon's family buys Ha-na and Tae-min's agency. Ha-na regrets her betrayal when she sees Ji-hoon as the powerful new boss and star."
+    return {
+        "episode": int(state["episode"]),
+        "last_summary": str(state["last_summary"]),
+    }
 
-def generate_script(episode, last_summary):
-    arc = get_story_arc(episode)
-    prompt = (
-        f"You are a viral K-pop vertical drama screenwriter. Write Episode {episode} of 40 in English.\n"
-        f"Current Story Arc: {arc}\n"
-        f"Previous Episode Summary: {last_summary}\n"
-        f"{CHARACTER_BIBLE}\n\n"
-        "Create a fast-paced 32-36 second vertical short drama script divided into exactly 8 dynamic scenes (4 seconds per scene).\n"
-        "Return ONLY valid JSON with keys: title, summary, and scenes (list of 8 objects with narration (8-12 words max) and image_prompt)."
-    )
-    last_err = None
-    for model_name in ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"]:
-        for attempt in range(2):
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config={"response_mime_type": "application/json"},
-                )
-                return json.loads(response.text.strip())
-            except Exception as e:
-                last_err = e
-                time.sleep(2)
-    raise RuntimeError(f"Ssenariy xatosi: {last_err}")
 
-async def generate_tts(text, out_audio):
-    communicate = edge_tts.Communicate(text, "en-US-AvaNeural", rate="+8%")
-    await communicate.save(out_audio)
-
-def add_captions_to_image(img_path, text):
-    img = Image.open(img_path).convert("RGB").resize((720, 1280))
-    draw = ImageDraw.Draw(img)
+def save_state(episode, summary):
+    temporary_state = STATE_FILE.with_suffix(".tmp")
     try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 40)
-    except Exception:
+        with temporary_state.open("w", encoding="utf-8") as file:
+            json.dump(
+                {"episode": episode, "last_summary": summary},
+                file,
+                ensure_ascii=False,
+                indent=2,
+            )
+        os.replace(temporary_state, STATE_FILE)
+    finally:
+        temporary_state.unlink(missing_ok=True)
+
+
+def set_message(message):
+    with STATE_LOCK:
+        STATUS["message"] = message
+
+
+def get_story_arc(episode):
+    if episode <= 10:
+        return (
+            "Ji-hoon sacrifices his time and money to pay for Ha-na's "
+            "K-pop training. Ha-na genuinely loves him."
+        )
+    if episode <= 18:
+        return (
+            "Ha-na debuts and becomes famous. Tempted by wealth, she "
+            "betrays Ji-hoon and leaves him for agency heir Tae-min."
+        )
+    if episode <= 28:
+        return (
+            "Ji-hoon discovers that his biological parents own a major "
+            "entertainment company. He begins a new life as their heir."
+        )
+    return (
+        "Ji-hoon's family acquires Ha-na and Tae-min's agency. "
+        "Ha-na sees Ji-hoon as the powerful new boss and regrets her betrayal."
+    )
+
+
+def validate_script(data):
+    if not isinstance(data, dict):
+        raise ValueError("Ssenariy JSON obyekti bo‘lishi kerak")
+
+    for key in ("title", "summary"):
+        if not isinstance(data.get(key), str) or not data[key].strip():
+            raise ValueError(f"Ssenariyda {key} maydoni bo‘sh")
+
+    scenes = data.get("scenes")
+    if not isinstance(scenes, list) or len(scenes) != SCENE_COUNT:
+        raise ValueError(f"Ssenariyda {SCENE_COUNT} ta sahna bo‘lishi kerak")
+
+    for scene in scenes:
+        if not isinstance(scene, dict):
+            raise ValueError("Sahna formati noto‘g‘ri")
+        for key in ("narration", "image_prompt"):
+            if not isinstance(scene.get(key), str) or not scene[key].strip():
+                raise ValueError(f"Sahnada {key} maydoni bo‘sh")
+
+    return data
+
+
+def generate_script(client, episode, previous_summary):
+    prompt = f"""
+Write episode {episode} of a {TOTAL_EPISODES}-episode English K-pop drama.
+
+Current story arc: {get_story_arc(episode)}
+Previous episode summary: {previous_summary}
+Character designs: {CHARACTER_BIBLE}
+
+Create exactly {SCENE_COUNT} scenes for a vertical short.
+Give each scene a single clear visual action and 8–12 words of English
+narration. Open with a strong visual hook and end with a cliffhanger.
+
+Return only a JSON object with these keys:
+"title": episode title
+"summary": concise continuity summary for the next episode
+"scenes": array of objects, each with "narration" and "image_prompt"
+"""
+    for attempt in range(2):
+        try:
+            response = client.models.generate_content(
+                model=SCRIPT_MODEL,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json"
+                ),
+            )
+            if not response.text:
+                raise ValueError("Gemini ssenariy matnini qaytarmadi")
+            return validate_script(json.loads(response.text))
+        except Exception:
+            if attempt == 1:
+                raise
+            time.sleep(2)
+
+
+def create_scene_image(client, episode, prompt, output_path):
+    response = client.models.generate_content(
+        model=IMAGE_MODEL,
+        contents=(
+            f"{CHARACTER_BIBLE}\n"
+            f"Episode {episode}. Apply Ji-hoon's appearance for this episode. "
+            f"Scene: {prompt}\n"
+            "Create one vertical 9:16 scene. No lettering or logos."
+        ),
+        config=types.GenerateContentConfig(
+            response_modalities=["IMAGE"],
+            image_config=types.ImageConfig(aspect_ratio="9:16"),
+        ),
+    )
+
+    for candidate in response.candidates or []:
+        if candidate.content is None:
+            continue
+        for part in candidate.content.parts or []:
+            if part.inline_data and part.inline_data.data:
+                output_path.write_bytes(part.inline_data.data)
+                return
+
+    raise RuntimeError("Gemini sahna rasmini qaytarmadi")
+
+
+def add_captions_to_image(source_path, output_path, caption):
+    with Image.open(source_path) as source:
+        image = ImageOps.fit(
+            source.convert("RGB"),
+            (WIDTH, HEIGHT),
+            method=Image.Resampling.LANCZOS,
+        )
+
+    draw = ImageDraw.Draw(image)
+    try:
+        font = ImageFont.truetype("DejaVuSans-Bold.ttf", 38)
+    except OSError:
         font = ImageFont.load_default()
 
-    lines = textwrap.wrap(text.upper(), width=24)
-    y_text = 880
-    for line in lines:
-        bbox = draw.textbbox((0, 0), line, font=font)
-        w = bbox[2] - bbox[0]
-        h = bbox[3] - bbox[1]
-        x = (720 - w) / 2
-        draw.rectangle([x - 16, y_text - 8, x + w + 16, y_text + h + 12], fill=(0, 0, 0))
-        draw.text((x, y_text), line, font=font, fill=(255, 225, 50))
-        y_text += h + 22
-    img.save(img_path, "JPEG", quality=92)
+    text = " ".join(caption.upper().split())
+    available_width = WIDTH - 88
+    lines = []
+    current_line = ""
 
-def create_scene_image(prompt, out_img):
-    full_prompt = f"{prompt}, 3D semi-realistic Korean drama animation style, cinematic lighting, 8k, vertical 9:16 portrait format, no text"
-    resp = client.models.generate_content(
-        model="gemini-2.5-flash-image",
-        contents=full_prompt,
-        config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
+    for word in text.split():
+        candidate = f"{current_line} {word}".strip()
+        if current_line and draw.textlength(candidate, font=font) > available_width:
+            lines.append(current_line)
+            current_line = word
+        else:
+            current_line = candidate
+
+    if current_line:
+        lines.append(current_line)
+
+    if lines:
+        line_box = draw.textbbox((0, 0), "AG", font=font)
+        line_height = line_box[3] - line_box[1] + 16
+        y = 1040 - line_height * len(lines)
+
+        for line in lines:
+            width = draw.textlength(line, font=font)
+            x = (WIDTH - width) / 2
+            draw.rectangle(
+                (x - 14, y - 4, x + width + 14, y + line_height - 4),
+                fill="black",
+            )
+            draw.text((x, y), line, font=font, fill=(255, 225, 50))
+            y += line_height
+
+    image.save(output_path, "JPEG", quality=92)
+
+
+async def generate_tts(text, output_path):
+    voice = edge_tts.Communicate(text, VOICE, rate="+8%")
+    await voice.save(str(output_path))
+
+
+def get_audio_duration(ffmpeg, audio_path):
+    result = subprocess.run(
+        [ffmpeg, "-hide_banner", "-i", str(audio_path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
     )
-    for part in resp.candidates[0].content.parts:
-        if part.inline_data:
-            with open(out_img, "wb") as f:
-                f.write(part.inline_data.data)
-            return
-    raise RuntimeError("Rasm yaratib bo'lmadi")
+    match = re.search(
+        r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)",
+        result.stderr,
+    )
+    if match is None:
+        raise RuntimeError("Audio davomiyligini aniqlab bo‘lmadi")
 
-def get_audio_duration(ffmpeg_exe, audio_path):
-    cmd = [ffmpeg_exe, "-i", audio_path]
-    res = subprocess.run(cmd, stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    for line in res.stderr.splitlines():
-        if "Duration:" in line:
-            t = line.split("Duration:").split(",").strip()
-            h, m, s = t.split(":")
-            return float(h) * 3600 + float(m) * 60 + float(s)
-    return 4.0
+    hours, minutes, seconds = match.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
-def get_motion_filter(idx, frames):
-    mode = idx % 3
-    if mode == 0:
-        return f"scale=1080:1920,zoompan=z='min(zoom+0.0025,1.25)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280"
-    elif mode == 1:
-        return f"scale=1080:1920,zoompan=z='if(lte(zoom,1.0),1.25,max(1.001,zoom-0.0025))':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280"
+
+def get_motion_filter(index, frames):
+    progress = f"on/{max(frames - 1, 1)}"
+    x = "iw/2-iw/zoom/2"
+    y = "ih/2-ih/zoom/2"
+
+    if index % 3 == 0:
+        zoom = f"1+0.15*{progress}"
+    elif index % 3 == 1:
+        zoom = f"1.15-0.15*{progress}"
     else:
-        return f"scale=1080:1920,zoompan=z=1.18:d={frames}:x='(iw-iw/zoom)*(on/{max(frames,1)})':y='ih/2-(ih/zoom/2)':s=720x1280"
+        zoom = "1.12"
+        x = f"(iw-iw/zoom)*{progress}"
+
+    return (
+        "scale=1080:1920,"
+        f"zoompan=z='{zoom}':x='{x}':y='{y}':"
+        f"d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS}"
+    )
+
+
+def run_ffmpeg(ffmpeg, arguments):
+    result = subprocess.run(
+        [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", *arguments],
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+    if result.returncode:
+        details = result.stderr.strip() or f"Exit code {result.returncode}"
+        raise RuntimeError(f"FFmpeg xatosi: {details}")
+
+
+def create_clip(client, ffmpeg, episode, index, scene, directory):
+    original_image = directory / f"original_{index}.img"
+    caption_image = directory / f"caption_{index}.jpg"
+    audio_path = directory / f"audio_{index}.mp3"
+    clip_path = directory / f"scene_{index}.mp4"
+    narration = scene["narration"].strip()
+
+    create_scene_image(client, episode, scene["image_prompt"], original_image)
+    add_captions_to_image(original_image, caption_image, narration)
+    asyncio.run(generate_tts(narration, audio_path))
+
+    seconds = max(4.0, get_audio_duration(ffmpeg, audio_path))
+    frames = math.ceil(seconds * FPS)
+
+    run_ffmpeg(
+        ffmpeg,
+        [
+            "-i", str(caption_image),
+            "-i", str(audio_path),
+            "-vf", get_motion_filter(index, frames),
+            "-af", "apad",
+            "-t", str(frames / FPS),
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-ar", "48000",
+            "-ac", "2",
+            str(clip_path),
+        ],
+    )
+    return clip_path
+
 
 def build_episode_worker():
-    global STATUS
     try:
-        if not client:
-            STATUS["message"] = "Error: GEMINI_API_KEY topilmadi!"
-            STATUS["running"] = False
+        if not GEMINI_API_KEY:
+            set_message("Xato: Render Environment bo‘limida GEMINI_API_KEY yo‘q.")
             return
 
         state = load_state()
-        ep = state["episode"]
-        if ep > 40:
-            ep = 1
+        episode = state["episode"]
+        if episode > TOTAL_EPISODES:
+            set_message("40 ta qism yakunlangan.")
+            return
 
-        STATUS["message"] = f"Writing script for Episode {ep}..."
-        script_data = generate_script(ep, state["last_summary"])
-               ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-        clip_files = list()
+        client = genai.Client(api_key=GEMINI_API_KEY)
+        ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
 
-HTML_PAGE = (
-    "<!DOCTYPE html><html><head><title>K-Pop Drama Generator</title>"
-    "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-    "{% if running %}<meta http-equiv='refresh' content='5'>{% endif %}"
-    "<style>body{font-family:sans-serif;background:#12121a;color:white;text-align:center;padding:40px 20px}"
-    ".card{max-width:500px;margin:auto;background:#1e1e2e;padding:30px;border-radius:16px}"
-    "button{background:#ff477e;color:white;border:none;padding:15px 25px;font-size:16px;border-radius:10px;cursor:pointer;font-weight:bold}"
-    "button:disabled{background:#555;cursor:not-allowed}"
-    "a.dl{display:inline-block;margin-top:20px;background:#00b4d8;color:white;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold}</style>"
-    "</head><body><div class='card'><h2>K-Pop Drama Studio (English)</h2>"
-    "<p>Next Episode: <b>{{ episode }} / 40</b></p>"
-    "<form action='/generate' method='post'><button type='submit' {% if running %}disabled{% endif %}>"
-    "{% if running %}Working... Please wait{% else %}Generate Dynamic Episode{% endif %}</button></form>"
-    "{% if message %}<p style='margin-top:20px;color:#90be6d'>{{ message }}</p>{% endif %}"
-    "{% if has_video and not running %}<a class='dl' href='/download'>Download Ready Video (.mp4)</a>{% endif %}"
-    "</div></body></html>"
-)
+        set_message(f"{episode}-qism ssenariysi yozilmoqda...")
+        script = generate_script(client, episode, state["last_summary"])
 
-@app.route("/", methods=["GET"])
+        with tempfile.TemporaryDirectory(prefix="episode_", dir=DATA_DIR) as folder:
+            directory = Path(folder)
+            clips = []
+
+            for index, scene in enumerate(script["scenes"]):
+                set_message(
+                    f"{episode}-qism: {index + 1}/{SCENE_COUNT} sahna tayyorlanmoqda..."
+                )
+                clips.append(create_clip(client, ffmpeg, episode, index, scene, directory))
+
+            set_message("Sahnalar bitta videoga yig‘ilmoqda...")
+            concat_file = directory / "clips.txt"
+            concat_file.write_text(
+                "".join(f"file '{clip.name}'\n" for clip in clips),
+                encoding="utf-8",
+            )
+
+            finished_video = directory / "episode.mp4"
+            run_ffmpeg(
+                ffmpeg,
+                [
+                    "-f", "concat",
+                    "-safe", "1",
+                    "-i", str(concat_file),
+                    "-c", "copy",
+                    "-movflags", "+faststart",
+                    str(finished_video),
+                ],
+            )
+
+            with STATE_LOCK:
+                os.replace(finished_video, LATEST_VIDEO)
+                save_state(episode + 1, script["summary"])
+                STATUS["message"] = f"{episode}-qism tayyor. {script['title']}"
+
+    except Exception:
+        app.logger.exception("Qism yaratishda xato")
+        set_message("Qism yaratilmadi. Xato tafsilotlari Render Logs bo‘limida.")
+    finally:
+        with STATE_LOCK:
+            STATUS["running"] = False
+
+
+HTML_PAGE = """
+<!doctype html>
+<html lang="uz">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    {% if running %}<meta http-equiv="refresh" content="5">{% endif %}
+    <title>K-Pop Drama Studio</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 40px 20px;
+            background: #12121a;
+            color: #fff;
+            font: 16px system-ui, sans-serif;
+            text-align: center;
+        }
+        main {
+            box-sizing: border-box;
+            max-width: 480px;
+            margin: auto;
+            padding: 32px;
+            background: #1e1e2e;
+            border-radius: 16px;
+        }
+        button, a {
+            display: inline-block;
+            padding: 12px 18px;
+            border: 0;
+            border-radius: 10px;
+            background: #ff477e;
+            color: #170e14;
+            font: inherit;
+            font-weight: 650;
+            text-decoration: none;
+        }
+        button { cursor: pointer; }
+        button:disabled { background: #626273; color: white; cursor: wait; }
+        a { margin-top: 12px; background: #75d9eb; }
+        p { line-height: 1.5; }
+    </style>
+</head>
+<body>
+    <main>
+        <h1>K-Pop Drama Studio</h1>
+        {% if complete %}
+            <p>40 ta qism yakunlandi.</p>
+        {% else %}
+            <p>Navbatdagi qism <strong>{{ episode }} / {{ total }}</strong></p>
+            <form action="{{ url_for('generate') }}" method="post">
+                <button type="submit" {% if running %}disabled{% endif %}>
+                    {% if running %}Tayyorlanmoqda…{% else %}Qism yaratish{% endif %}
+                </button>
+            </form>
+        {% endif %}
+        {% if message %}<p role="status">{{ message }}</p>{% endif %}
+        {% if has_video and not running %}
+            <a href="{{ url_for('download') }}">Oxirgi videoni yuklab olish</a>
+        {% endif %}
+    </main>
+</body>
+</html>
+"""
+
+
+@app.get("/")
 def index():
-    state = load_state()
+    with STATE_LOCK:
+        state = load_state()
+        running = STATUS["running"]
+        message = STATUS["message"]
+        has_video = LATEST_VIDEO.is_file()
+
     return render_template_string(
         HTML_PAGE,
         episode=state["episode"],
-        has_video=os.path.exists(LATEST_VIDEO),
-        running=STATUS["running"],
-        message=STATUS["message"]
+        total=TOTAL_EPISODES,
+        complete=state["episode"] > TOTAL_EPISODES,
+        has_video=has_video,
+        running=running,
+        message=message,
     )
 
-@app.route("/generate", methods=["GET", "POST"])
+
+@app.post("/generate")
 def generate():
-    if not STATUS["running"]:
-        STATUS["running"] = True
-        STATUS["message"] = "Starting dynamic episode..."
+    with STATE_LOCK:
+        if STATUS["running"]:
+            return redirect(url_for("index"))
+        if load_state()["episode"] > TOTAL_EPISODES:
+            return redirect(url_for("index"))
+        STATUS.update(running=True, message="Qism yaratish boshlandi...")
+
+    try:
         threading.Thread(target=build_episode_worker, daemon=True).start()
+    except RuntimeError:
+        with STATE_LOCK:
+            STATUS.update(running=False, message="Qism yaratishni boshlab bo‘lmadi.")
+        app.logger.exception("Fon jarayonini ishga tushirishda xato")
+
     return redirect(url_for("index"))
 
-@app.route("/download", methods=["GET"])
-def download():
-    if os.path.exists(LATEST_VIDEO):
-        return send_file(LATEST_VIDEO, as_attachment=True)
-    return "Video not found", 404
 
-port = int(os.environ.get("PORT", 10000))
-app.run(host="0.0.0.0", port=port)
+@app.get("/download")
+def download():
+    if not LATEST_VIDEO.is_file():
+        return "Video topilmadi", 404
+    return send_file(LATEST_VIDEO, as_attachment=True)
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "10000"))
+    app.run(host="0.0.0.0", port=port)
