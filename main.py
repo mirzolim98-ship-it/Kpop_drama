@@ -76,20 +76,27 @@ def generate_script(episode, last_summary):
                 time.sleep(3)
     raise last_err
 
-    return json.loads(response.text.strip())
-
 async def generate_tts(text, out_audio):
     communicate = edge_tts.Communicate(text, "en-US-AvaNeural", rate="+5%")
     await communicate.save(out_audio)
 
 def download_image(prompt, out_img, seed):
-    full_prompt = f"{prompt[:380]}, 3D semi-realistic K-drama style, cinematic lighting, 8k, no text"
-    encoded = urllib.parse.quote(full_prompt)
-    url = f"https://pollinations.ai{encoded}?width=720&height=1280&seed={seed}&nologo=true&model=flux"
-    resp = requests.get(url, timeout=90)
-    resp.raise_for_status()
-    with open(out_img, "wb") as f:
-        f.write(resp.content)
+    clean_prompt = f"{prompt[:320]}, 3D semi-realistic K-drama style, cinematic lighting, 8k, no text"
+    encoded = urllib.parse.quote(clean_prompt, safe="")
+    host = "https://pollinations.ai"
+    path = "/prompt/"
+    url = host + path + encoded + f"?width=720&height=1280&seed={seed}&nologo=true&model=flux"
+    for attempt in range(3):
+        try:
+            resp = requests.get(url, timeout=90)
+            resp.raise_for_status()
+            with open(out_img, "wb") as f:
+                f.write(resp.content)
+            return
+        except Exception as e:
+            if attempt == 2:
+                raise e
+            time.sleep(3)
 
 def get_audio_duration(ffmpeg_exe, audio_path):
     cmd = [ffmpeg_exe, "-i", audio_path]
@@ -143,8 +150,10 @@ def build_episode_worker():
             subprocess.run(cmd, check=True)
             clip_files.append(clip_path)
 
-            os.remove(img_path)
-            os.remove(aud_path)
+            if os.path.exists(img_path):
+                os.remove(img_path)
+            if os.path.exists(aud_path):
+                os.remove(aud_path)
 
         STATUS["message"] = "Merging final video..."
         with open("concat_list.txt", "w") as f:
@@ -158,8 +167,10 @@ def build_episode_worker():
         subprocess.run(concat_cmd, check=True)
 
         for c in clip_files:
-            os.remove(c)
-        os.remove("concat_list.txt")
+            if os.path.exists(c):
+                os.remove(c)
+        if os.path.exists("concat_list.txt"):
+            os.remove("concat_list.txt")
 
         state["episode"] = ep + 1
         state["last_summary"] = script_data["summary"]
@@ -227,12 +238,3 @@ def generate():
         threading.Thread(target=build_episode_worker, daemon=True).start()
     return redirect(url_for("index"))
 
-@app.route("/download", methods=["GET"])
-def download():
-    if os.path.exists(LATEST_VIDEO):
-        return send_file(LATEST_VIDEO, as_attachment=True)
-    return "Video not found", 404
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", port=port)
