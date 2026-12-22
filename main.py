@@ -1,12 +1,14 @@
 import os
 import json
+import time
 import asyncio
+import threading
 import urllib.parse
 import subprocess
 import requests
 import edge_tts
 import imageio_ffmpeg
-from flask import Flask, render_template_string, send_file
+from flask import Flask, render_template_string, send_file, redirect, url_for
 from google import genai
 
 app = Flask(__name__)
@@ -16,6 +18,8 @@ client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 STATE_FILE = "episode_state.json"
 LATEST_VIDEO = "latest_kpop_drama.mp4"
+
+STATUS = {"running": False, "message": ""}
 
 CHARACTER_BIBLE = (
     "Style: High-end 3D semi-realistic Korean drama animation, Unreal Engine 5 render, dramatic cinematic lighting, vertical 9:16 aspect ratio. "
@@ -71,7 +75,7 @@ def download_image(prompt, out_img, seed):
     full_prompt = f"{prompt}, 3D semi-realistic K-drama style, cinematic lighting, 8k, no text, no watermark"
     encoded = urllib.parse.quote(full_prompt)
     url = f"https://pollinations.ai{encoded}?width=720&height=1280&seed={seed}&nologo=true&model=flux"
-    resp = requests.get(url, timeout=60)
+    resp = requests.get(url, timeout=90)
     resp.raise_for_status()
     with open(out_img, "wb") as f:
         f.write(resp.content)
@@ -86,64 +90,75 @@ def get_audio_duration(ffmpeg_exe, audio_path):
             return float(h) * 3600 + float(m) * 60 + float(s)
     return 6.0
 
-def build_episode_video():
-    if not client:
-        return False, "GEMINI_API_KEY not found!"
+def build_episode_worker():
+    global STATUS
+    try:
+        if not client:
+            STATUS["message"] = "Error: GEMINI_API_KEY not found!"
+            STATUS["running"] = False
+            return
 
-    state = load_state()
-    ep = state["episode"]
-    if ep > 40:
-        ep = 1
+        state = load_state()
+        ep = state["episode"]
+        if ep > 40:
+            ep = 1
 
-    script_data = generate_script(ep, state["last_summary"])
-    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-    clip_files = []
+        STATUS["message"] = f"Writing script for Episode {ep}..."
+        script_data = generate_script(ep, state["last_summary"])
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        clip_files = []
 
-    for idx, scene in enumerate(script_data["scenes"][:6]):
-        img_path = f"temp_img_{idx}.jpg"
-        aud_path = f"temp_aud_{idx}.mp3"
-        clip_path = f"temp_clip_{idx}.mp4"
+        for idx, scene in enumerate(script_data["scenes"][:6]):
+            STATUS["message"] = f"Creating scene {idx + 1} of 6..."
+            img_path = f"temp_img_{idx}.jpg"
+            aud_path = f"temp_aud_{idx}.mp3"
+            clip_path = f"temp_clip_{idx}.mp4"
 
-        download_image(scene["image_prompt"], img_path, seed=ep * 100 + idx)
-        asyncio.run(generate_tts(scene["narration"], aud_path))
+            download_image(scene["image_prompt"], img_path, seed=ep * 100 + idx)
+            asyncio.run(generate_tts(scene["narration"], aud_path))
 
-        dur = get_audio_duration(ffmpeg_exe, aud_path) + 0.3
-        frames = int(dur * 25)
+            dur = get_audio_duration(ffmpeg_exe, aud_path) + 0.3
+            frames = int(dur * 25)
 
-        cmd = [
-            ffmpeg_exe, "-y",
-            "-loop", "1", "-i", img_path,
-            "-i", aud_path,
-            "-vf", f"scale=720:1280,zoompan=z='min(zoom+0.0012,1.15)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280",
-            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-shortest", "-r", "25",
-            clip_path
+            cmd = [
+                ffmpeg_exe, "-y",
+                "-loop", "1", "-i", img_path,
+                "-i", aud_path,
+                "-vf", f"scale=720:1280,zoompan=z='min(zoom+0.0012,1.15)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest", "-r", "25",
+                clip_path
+            ]
+            subprocess.run(cmd, check=True)
+            clip_files.append(clip_path)
+
+            os.remove(img_path)
+            os.remove(aud_path)
+
+        STATUS["message"] = "Merging final video..."
+        with open("concat_list.txt", "w") as f:
+            for c in clip_files:
+                f.write(f"file '{c}'\n")
+
+        concat_cmd = [
+            ffmpeg_exe, "-y", "-f", "concat", "-safe", "0",
+            "-i", "concat_list.txt", "-c", "copy", LATEST_VIDEO
         ]
-        subprocess.run(cmd, check=True)
-        clip_files.append(clip_path)
+        subprocess.run(concat_cmd, check=True)
 
-        os.remove(img_path)
-        os.remove(aud_path)
-
-    with open("concat_list.txt", "w") as f:
         for c in clip_files:
-            f.write(f"file '{c}'\n")
+            os.remove(c)
+        os.remove("concat_list.txt")
 
-    concat_cmd = [
-        ffmpeg_exe, "-y", "-f", "concat", "-safe", "0",
-        "-i", "concat_list.txt", "-c", "copy", LATEST_VIDEO
-    ]
-    subprocess.run(concat_cmd, check=True)
+        state["episode"] = ep + 1
+        state["last_summary"] = script_data["summary"]
+        save_state(state)
 
-    for c in clip_files:
-        os.remove(c)
-    os.remove("concat_list.txt")
-
-    state["episode"] = ep + 1
-    state["last_summary"] = script_data["summary"]
-    save_state(state)
-
-    return True, script_data["title"]
+        STATUS["message"] = f"Ready! {script_data['title']}"
+    except Exception as e:
+        STATUS["message"] = f"Error: {str(e)}"
+    finally:
+        STATUS["running"] = False
 
 HTML_PAGE = """
 <!DOCTYPE html>
@@ -151,10 +166,14 @@ HTML_PAGE = """
 <head>
     <title>K-Pop Drama Generator (40 Episodes)</title>
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    {% if running %}
+    <meta http-equiv="refresh" content="5">
+    {% endif %}
     <style>
         body { font-family: sans-serif; background: #12121a; color: white; text-align: center; padding: 40px 20px; }
         .card { max-width: 500px; margin: auto; background: #1e1e2e; padding: 30px; border-radius: 16px; }
         button { background: #ff477e; color: white; border: none; padding: 15px 25px; font-size: 16px; border-radius: 10px; cursor: pointer; font-weight: bold; }
+        button:disabled { background: #555; cursor: not-allowed; }
         a.dl { display: inline-block; margin-top: 20px; background: #00b4d8; color: white; padding: 12px 20px; border-radius: 10px; text-decoration: none; font-weight: bold; }
     </style>
 </head>
@@ -163,12 +182,14 @@ HTML_PAGE = """
         <h2>K-Pop Drama Studio (English)</h2>
         <p>Next Episode: <b>{{ episode }} / 40</b></p>
         <form action="/generate" method="post">
-            <button type="submit">Generate New Episode (35-40 sec)</button>
+            <button type="submit" {% if running %}disabled{% endif %}>
+                {% if running %}Working... Please wait{% else %}Generate New Episode (35-40 sec){% endif %}
+            </button>
         </form>
         {% if message %}
             <p style="margin-top:20px; color:#90be6d;">{{ message }}</p>
         {% endif %}
-        {% if has_video %}
+        {% if has_video and not running %}
             <a class="dl" href="/download">Download Ready Video (.mp4)</a>
         {% endif %}
     </div>
@@ -179,13 +200,21 @@ HTML_PAGE = """
 @app.route("/", methods=["GET"])
 def index():
     state = load_state()
-    return render_template_string(HTML_PAGE, episode=state["episode"], has_video=os.path.exists(LATEST_VIDEO), message=None)
+    return render_template_string(
+        HTML_PAGE,
+        episode=state["episode"],
+        has_video=os.path.exists(LATEST_VIDEO),
+        running=STATUS["running"],
+        message=STATUS["message"]
+    )
 
 @app.route("/generate", methods=["POST"])
 def generate():
-    ok, msg = build_episode_video()
-    state = load_state()
-    return render_template_string(HTML_PAGE, episode=state["episode"], has_video=os.path.exists(LATEST_VIDEO), message=msg)
+    if not STATUS["running"]:
+        STATUS["running"] = True
+        STATUS["message"] = "Starting episode generation..."
+        threading.Thread(target=build_episode_worker, daemon=True).start()
+    return redirect(url_for("index"))
 
 @app.route("/download", methods=["GET"])
 def download():
