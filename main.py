@@ -81,11 +81,12 @@ async def generate_tts(text, out_audio):
     await communicate.save(out_audio)
 
 def download_image(prompt, out_img, seed):
+    time.sleep(2)
     clean_prompt = f"{prompt[:320]}, 3D semi-realistic K-drama style, cinematic lighting, 8k, no text"
     encoded = urllib.parse.quote(clean_prompt, safe="")
-    host = "https://pollinations.ai"
+    host = "https://image.pollinations.ai"
     path = "/prompt/"
-    url = host + path + encoded + f"?width=720&height=1280&seed={seed}&nologo=true&model=flux"
+    url = host + path + encoded + f"?width=720&height=1280&seed={seed}&nologo=true"
     for attempt in range(3):
         try:
             resp = requests.get(url, timeout=90)
@@ -96,7 +97,7 @@ def download_image(prompt, out_img, seed):
         except Exception as e:
             if attempt == 2:
                 raise e
-            time.sleep(3)
+            time.sleep(4)
 
 def get_audio_duration(ffmpeg_exe, audio_path):
     cmd = [ffmpeg_exe, "-i", audio_path]
