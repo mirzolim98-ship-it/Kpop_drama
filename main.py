@@ -3,18 +3,16 @@ import json
 import time
 import asyncio
 import threading
-import urllib.parse
 import subprocess
-import requests
 import edge_tts
 import imageio_ffmpeg
 from flask import Flask, render_template_string, send_file, redirect, url_for
 from google import genai
+from google.genai import types
 
 app = Flask(__name__)
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "")
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 STATE_FILE = "episode_state.json"
@@ -61,10 +59,10 @@ def generate_script(episode, last_summary):
         "Create a gripping 35-40 second vertical short drama script divided into exactly 6 scenes (about 6 seconds per scene).\n"
         "Return ONLY valid JSON with keys: title, summary, and scenes (list of 6 objects with narration and image_prompt)."
     )
-    models_to_try = ["gemini-3.5-flash-lite"]
+    models_to_try = ["gemini-3.5-flash-lite" "gemini-2.5-flash-lite"]
     last_err = None
     for model_name in models_to_try:
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 response = client.models.generate_content(
                     model=model_name,
@@ -82,22 +80,34 @@ async def generate_tts(text, out_audio):
     await communicate.save(out_audio)
 
 def download_image(prompt, out_img, seed):
-    time.sleep(45)
-    clean_prompt = f"{prompt[:320]}, 3D semi-realistic K-drama style, cinematic lighting, 8k, no text"
-    encoded = urllib.parse.quote(clean_prompt, safe="")
-    base_url = "".join(["https://", "image.", "pollinations.ai", "/prompt/"])
-    url = f"{base_url}{encoded}?width=720&height=1280&seed={seed}&nologo=true"
-    for attempt in range(3):
-        try:
-            resp = requests.get(url, timeout=90)
-            resp.raise_for_status()
+    full_prompt = f"{prompt}, 3D semi-realistic Korean drama style, cinematic lighting, 8k, vertical 9:16, no text"
+    try:
+        result = client.models.generate_images(
+            model="imagen-3.0-generate-002",
+            prompt=full_prompt,
+            config=types.GenerateImagesConfig(
+                number_of_images=1,
+                output_mime_type="image/jpeg",
+                aspect_ratio="9:16",
+            )
+        )
+        for img in result.generated_images:
             with open(out_img, "wb") as f:
-                f.write(resp.content)
+                f.write(img.image.image_bytes)
             return
-        except Exception as e:
-            if attempt == 2:
-                raise e
-            time.sleep(45)
+    except Exception:
+        resp = client.models.generate_content(
+            model="gemini-2.5-flash-image",
+            contents=full_prompt,
+            config=types.GenerateContentConfig(response_modalities=["IMAGE"])
+        )
+        for part in resp.candidates[0].content.parts:
+            if part.inline_data:
+                with open(out_img, "wb") as f:
+                    f.write(part.inline_data.data)
+                return
+    raise RuntimeError("Rasm yaratib bo'lmadi")
+
 def get_audio_duration(ffmpeg_exe, audio_path):
     cmd = [ffmpeg_exe, "-i", audio_path]
     res = subprocess.run(cmd, stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -199,6 +209,7 @@ HTML_PAGE = (
     "{% if has_video and not running %}<a class='dl' href='/download'>Download Ready Video (.mp4)</a>{% endif %}"
     "</div></body></html>"
 )
+
 @app.route("/", methods=["GET"])
 def index():
     state = load_state()
@@ -210,20 +221,7 @@ def index():
         message=STATUS["message"]
     )
 
-@app.route("/generate", methods=["POST"])
+@app.route("/generate", methods=["GET", "POST"])
 def generate():
     if not STATUS["running"]:
         STATUS["running"] = True
-        STATUS["message"] = "Starting episode generation..."
-        threading.Thread(target=build_episode_worker, daemon=True).start()
-    return redirect(url_for("index"))
-
-@app.route("/download", methods=["GET"])
-def download():
-    if os.path.exists(LATEST_VIDEO):
-        return send_file(LATEST_VIDEO, as_attachment=True)
-    return "Video not found", 404
-
-port = int(os.environ.get("PORT", 10000))
-app.run(host="0.0.0.0", port=port)
-
