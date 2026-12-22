@@ -3,3 +3,4 @@ google-genai
 requests
 edge-tts
 imageio-ffmpeg
+pillow
