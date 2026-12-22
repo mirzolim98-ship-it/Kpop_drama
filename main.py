@@ -147,8 +147,9 @@ def build_episode_worker():
 
         STATUS["message"] = f"Writing script for Episode {ep}..."
         script_data = generate_script(ep, state["last_summary"])
-        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-        clip_files =
+               ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        clip_files = list()
+
 HTML_PAGE = (
     "<!DOCTYPE html><html><head><title>K-Pop Drama Generator</title>"
     "<meta name='viewport' content='width=device-width, initial-scale=1'>"
