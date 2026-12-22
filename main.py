@@ -60,17 +60,20 @@ def generate_script(episode, last_summary):
         "Create a fast-paced 32-36 second vertical short drama script divided into exactly 8 dynamic scenes (4 seconds per scene).\n"
         "Return ONLY valid JSON with keys: title, summary, and scenes (list of 8 objects with narration (8-12 words max) and image_prompt)."
     )
-    for model_name in ["gemini-2.5-flash", "gemini-2.5-flash-lite"]:
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-                config={"response_mime_type": "application/json"},
-            )
-            return json.loads(response.text.strip())
-        except Exception:
-            time.sleep(2)
-    raise RuntimeError("Ssenariy yozishda xatolik yuz berdi")
+    last_err = None
+    for model_name in ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"]:
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config={"response_mime_type": "application/json"},
+                )
+                return json.loads(response.text.strip())
+            except Exception as e:
+                last_err = e
+                time.sleep(2)
+    raise RuntimeError(f"Ssenariy xatosi: {last_err}")
 
 async def generate_tts(text, out_audio):
     communicate = edge_tts.Communicate(text, "en-US-AvaNeural", rate="+8%")
