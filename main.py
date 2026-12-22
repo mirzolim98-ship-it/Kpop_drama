@@ -1,0 +1,210 @@
+[22.12.2026 10:30] Mirzaolim Mamajonov: import os
+import json
+import asyncio
+import urllib.parse
+import subprocess
+import requests
+import edge_tts
+import imageio_ffmpeg
+from flask import Flask, render_template_string, send_file
+from google import genai
+
+app = Flask(name)
+
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+
+STATE_FILE = "episode_state.json"
+LATEST_VIDEO = "latest_kpop_drama.mp4"
+
+CHARACTER_BIBLE = """
+Style: High-end 3D semi-realistic Korean drama animation, Unreal Engine 5 render, dramatic cinematic lighting, vertical 9:16 aspect ratio.
+Characters:
+1. Ji-hoon (Poor Courier): Young handsome Korean man, messy dark brown hair, wearing a dark grey bomber jacket with teal collar, white t-shirt, dark grey trousers, and a large teal delivery backpack with a reflective stripe.
+2. Ji-hoon (Rich Heir - from Ep 19+): Same handsome Korean man, styled wavy dark hair, wearing a luxury tailored navy blue suit, light blue dress shirt, black leather shoes.
+3. Ha-na (Trainee Girl): Pretty young Korean woman, long wavy brown hair, wearing a cream puff-sleeve blouse with a purple ribbon bow, purple-and-white plaid pleated mini skirt, white socks and sneakers.
+4. Tae-min (Rich Rival): Arrogant handsome Korean man, sharp parted black hair, wearing an expensive dark navy designer suit and luxury watch.
+"""
+
+def load_state():
+    if os.path.exists(STATE_FILE):
+        with open(STATE_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {"episode": 1, "last_summary": "Story begins. Ji-hoon works tirelessly as a poor orphan delivery rider to support his girlfriend Ha-na's K-pop trainee dream."}
+
+def save_state(state):
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
+
+def get_story_arc(ep):
+    if ep <= 10:
+        return "Arc 1 (Episodes 1-10): Poor orphan courier Ji-hoon sacrifices everything to pay for Ha-na's K-pop training. Ha-na genuinely loves him."
+    elif ep <= 18:
+        return "Arc 2 (Episodes 11-18): Ha-na debuts and becomes famous. Tempted by wealth, she betrays poor Ji-hoon and leaves him for rich agency heir Tae-min."
+    elif ep <= 28:
+        return "Arc 3 (Episodes 19-28): Heartbroken Ji-hoon discovers his biological parents are billionaire owners of Korea's biggest entertainment empire. He transforms into a wealthy heir in a navy suit."
+    else:
+        return "Arc 4 (Episodes 29-40): Ji-hoon's family buys Ha-na and Tae-min's agency. Ha-na regrets her betrayal when she sees Ji-hoon as the powerful new boss and star."
+
+def generate_script(episode, last_summary):
+    arc = get_story_arc(episode)
+    prompt = f"""
+You are a viral K-pop vertical drama screenwriter. Write Episode {episode} of 40 in English.
+Current Story Arc: {arc}
+Previous Episode Summary: {last_summary}
+{CHARACTER_BIBLE}
+
+Create a gripping 35-40 second vertical short drama script divided into exactly 6 scenes (about 6 seconds per scene).
+Return ONLY valid JSON in this exact format without markdown blocks:
+{{
+  "title": "Episode {episode}: Catchy Dramatic Title",
+  "summary": "1-sentence summary of what happened for the next episode",
+  "scenes": [
+    {{
+      "narration": "Short dramatic English narration or dialogue line (12-16 words max)",
+      "image_prompt": "Detailed visual description of the scene including exact character clothing/appearance from the Character Bible, emotion, Korean setting, vertical 9:16"
+    }}
+  ]
+}}
+"""
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=prompt,
+    )
+    raw = response.text.strip()
+    if raw.startswith("
+        raw = raw.split("\n", 1).rsplit("
+", 1)[0].strip()
+    return json.loads(raw)
+
+async def generate_tts(text, out_audio):
+    communicate = edge_tts.Communicate(text, "en-US-AvaNeural", rate="+5%")
+    await communicate.save(out_audio)
+[22.12.2026 10:30] Mirzaolim Mamajonov: def download_image(prompt, out_img, seed):
+    full_prompt = f"{prompt}, 3D semi-realistic K-drama style, cinematic lighting, 8k, no text, no watermark"
+    encoded = urllib.parse.quote(full_prompt)
+    url = f"https://pollinations.ai{encoded}?width=720&height=1280&seed={seed}&nologo=true&model=flux"
+    resp = requests.get(url, timeout=60)
+    resp.raise_for_status()
+    with open(out_img, "wb") as f:
+        f.write(resp.content)
+
+def get_audio_duration(ffmpeg_exe, audio_path):
+    cmd = [ffmpeg_exe, "-i", audio_path]
+    res = subprocess.run(cmd, stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    for line in res.stderr.splitlines():
+        if "Duration:" in line:
+            t = line.split("Duration:")[1].split(",")[0].strip()
+            h, m, s = t.split(":")
+            return float(h) * 3600 + float(m) * 60 + float(s)
+    return 6.0
+
+def build_episode_video():
+    if not client:
+        return False, "GEMINI_API_KEY kiritilmagan!"
+
+    state = load_state()
+    ep = state["episode"]
+    if ep > 40:
+        ep = 1
+
+    script_data = generate_script(ep, state["last_summary"])
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    clip_files = []
+
+    for idx, scene in enumerate(script_data["scenes"][:6]):
+        img_path = f"temp_img_{idx}.jpg"
+        aud_path = f"temp_aud_{idx}.mp3"
+        clip_path = f"temp_clip_{idx}.mp4"
+
+        download_image(scene["image_prompt"], img_path, seed=ep * 100 + idx)
+        asyncio.run(generate_tts(scene["narration"], aud_path))
+
+        dur = get_audio_duration(ffmpeg_exe, aud_path) + 0.3
+        frames = int(dur * 25)
+
+        cmd = [
+            ffmpeg_exe, "-y",
+            "-loop", "1", "-i", img_path,
+            "-i", aud_path,
+            "-vf", f"scale=720:1280,zoompan=z='min(zoom+0.0012,1.15)':d={frames}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=720x1280",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest", "-r", "25",
+            clip_path
+        ]
+        subprocess.run(cmd, check=True)
+        clip_files.append(clip_path)
+
+        os.remove(img_path)
+        os.remove(aud_path)
+
+    with open("concat_list.txt", "w") as f:
+        for c in clip_files:
+            f.write(f"file '{c}'\n")
+
+    concat_cmd = [
+        ffmpeg_exe, "-y", "-f", "concat", "-safe", "0",
+        "-i", "concat_list.txt", "-c", "copy", LATEST_VIDEO
+    ]
+    subprocess.run(concat_cmd, check=True)
+
+    for c in clip_files:
+        os.remove(c)
+    os.remove("concat_list.txt")
+
+    state["episode"] = ep + 1
+    state["last_summary"] = script_data["summary"]
+    save_state(state)
+
+    return True, script_data["title"]
+
+HTML_PAGE = """
+<!DOCTYPE html>
+<html>
+<head>
+    <title>K-Pop Drama Generator (40 Episodes)</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+        body { font-family: sans-serif; background: #12121a; color: white; text-align: center; padding: 40px 20px; }
+        .card { max-width: 500px; margin: auto; background: #1e1e2e; padding: 30px; border-radius: 16px; }
+        button { background: #ff477e; color: white; border: none; padding: 15px 25px; font-size: 16px; border-radius: 10px; cursor: pointer; font-weight: bold; }
+        a.dl { display: inline-block; margin-top: 20px; background: #00b4d8; color: white; padding: 12px 20px; border-radius: 10px; text-decoration: none; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h2>🎬 K-Pop Drama Studio (English)</h2>
+        <p>Keyingi navbatdagi qism: <b>{{ episode }}-qism / 40</b></p>
+        <form action="/generate" method="post">
+            <button type="submit">✨ Yangi qism yaratish (35-40 sek)</button>
+        </form>
+        {% if message %}
+            <p style="margin-top:20px; color:#90be6d;">{{ message }}</p>
+        {% endif %}
+        {% if has_video %}
+            <a class="dl" href="/download">⬇️ Tayyor videoni yuklab olish (.mp4)</a>
+        {% endif %}
+    </div>
+</body>
+</html>
+"""
+[22.12.2026 10:30] Mirzaolim Mamajonov: @app.route("/", methods=["GET"])
+def index():
+    state = load_state()
+    return render_template_string(HTML_PAGE, episode=state["episode"], has_video=os.path.exists(LATEST_VIDEO), message=None)
+
+@app.route("/generate", methods=["POST"])
+def generate():
+    ok, msg = build_episode_video()
+    state = load_state()
+    return render_template_string(HTML_PAGE, episode=state["episode"], has_video=os.path.exists(LATEST_VIDEO), message=msg)
+
+@app.route("/download", methods=["GET"])
+def download():
+    if os.path.exists(LATEST_VIDEO):
+        return send_file(LATEST_VIDEO, as_attachment=True)
+    return "Video topilmadi", 404
+
+if name == "main":
+    port = int(os.environ.get("PORT", 10000))
+    app.run(host="0.0.0.0", port=port)
