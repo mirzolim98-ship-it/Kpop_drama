@@ -149,65 +149,6 @@ def build_episode_worker():
         script_data = generate_script(ep, state["last_summary"])
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
         clip_files =
-
-        for idx, scene in enumerate(script_data["scenes"][:8]):
-            STATUS["message"] = f"Creating scene {idx + 1} of 8..."
-            img_path = f"temp_img_{idx}.jpg"
-            aud_path = f"temp_aud_{idx}.mp3"
-            clip_path = f"temp_clip_{idx}.mp4"
-
-            create_scene_image(scene["image_prompt"], img_path)
-            add_captions_to_image(img_path, scene["narration"])
-            asyncio.run(generate_tts(scene["narration"], aud_path))
-
-            dur = get_audio_duration(ffmpeg_exe, aud_path) + 0.15
-            frames = int(dur * 25)
-            vf_filter = get_motion_filter(idx, frames)
-
-            cmd = [
-                ffmpeg_exe, "-y",
-                "-loop", "1", "-i", img_path,
-                "-i", aud_path,
-                "-vf", vf_filter,
-                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-shortest", "-r", "25",
-                clip_path
-            ]
-            subprocess.run(cmd, check=True)
-            clip_files.append(clip_path)
-
-            if os.path.exists(img_path):
-                os.remove(img_path)
-            if os.path.exists(aud_path):
-                os.remove(aud_path)
-
-        STATUS["message"] = "Merging final video..."
-        with open("concat_list.txt", "w") as f:
-            for c in clip_files:
-                f.write(f"file '{c}'\n")
-
-        concat_cmd = [
-            ffmpeg_exe, "-y", "-f", "concat", "-safe", "0",
-            "-i", "concat_list.txt", "-c", "copy", LATEST_VIDEO
-        ]
-        subprocess.run(concat_cmd, check=True)
-
-        for c in clip_files:
-            if os.path.exists(c):
-                os.remove(c)
-        if os.path.exists("concat_list.txt"):
-            os.remove("concat_list.txt")
-
-        state["episode"] = ep + 1
-        state["last_summary"] = script_data["summary"]
-        save_state(state)
-
-        STATUS["message"] = f"Ready! {script_data['title']}"
-    except Exception as e:
-        STATUS["message"] = f"Error: {str(e)}"
-    finally:
-        STATUS["running"] = False
-
 HTML_PAGE = (
     "<!DOCTYPE html><html><head><title>K-Pop Drama Generator</title>"
     "<meta name='viewport' content='width=device-width, initial-scale=1'>"
@@ -219,3 +160,37 @@ HTML_PAGE = (
     "a.dl{display:inline-block;margin-top:20px;background:#00b4d8;color:white;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold}</style>"
     "</head><body><div class='card'><h2>K-Pop Drama Studio (English)</h2>"
     "<p>Next Episode: <b>{{ episode }} / 40</b></p>"
+    "<form action='/generate' method='post'><button type='submit' {% if running %}disabled{% endif %}>"
+    "{% if running %}Working... Please wait{% else %}Generate Dynamic Episode{% endif %}</button></form>"
+    "{% if message %}<p style='margin-top:20px;color:#90be6d'>{{ message }}</p>{% endif %}"
+    "{% if has_video and not running %}<a class='dl' href='/download'>Download Ready Video (.mp4)</a>{% endif %}"
+    "</div></body></html>"
+)
+
+@app.route("/", methods=["GET"])
+def index():
+    state = load_state()
+    return render_template_string(
+        HTML_PAGE,
+        episode=state["episode"],
+        has_video=os.path.exists(LATEST_VIDEO),
+        running=STATUS["running"],
+        message=STATUS["message"]
+    )
+
+@app.route("/generate", methods=["GET", "POST"])
+def generate():
+    if not STATUS["running"]:
+        STATUS["running"] = True
+        STATUS["message"] = "Starting dynamic episode..."
+        threading.Thread(target=build_episode_worker, daemon=True).start()
+    return redirect(url_for("index"))
+
+@app.route("/download", methods=["GET"])
+def download():
+    if os.path.exists(LATEST_VIDEO):
+        return send_file(LATEST_VIDEO, as_attachment=True)
+    return "Video not found", 404
+
+port = int(os.environ.get("PORT", 10000))
+app.run(host="0.0.0.0", port=port)
