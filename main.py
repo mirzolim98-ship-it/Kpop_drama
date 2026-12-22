@@ -113,28 +113,12 @@ def create_scene_image(prompt, out_img):
             return
     raise RuntimeError("Rasm yaratib bo'lmadi")
 
-  def create_scene_image(prompt, out_img):
-    full_prompt = f"{prompt}, 3D semi-realistic Korean drama animation style, cinematic lighting, 8k, vertical 9:16 portrait format, no text"
-    resp = client.models.generate_content(
-        model="gemini-2.5-flash-image",
-        contents=full_prompt,
-        config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
-    )
-    for part in resp.candidates[0].content.parts:
-        if part.inline_data:
-            with open(out_img, "wb") as f:
-                f.write(part.inline_data.data)
-            return
-    raise RuntimeError("Rasm yaratib bo'lmadi")
-
-
-
 def get_audio_duration(ffmpeg_exe, audio_path):
     cmd = [ffmpeg_exe, "-i", audio_path]
     res = subprocess.run(cmd, stderr=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     for line in res.stderr.splitlines():
         if "Duration:" in line:
-            t = line.split("Duration:")[1].split(",")[0].strip()
+            t = line.split("Duration:").split(",").strip()
             h, m, s = t.split(":")
             return float(h) * 3600 + float(m) * 60 + float(s)
     return 4.0
@@ -164,7 +148,7 @@ def build_episode_worker():
         STATUS["message"] = f"Writing script for Episode {ep}..."
         script_data = generate_script(ep, state["last_summary"])
         ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-        clip_files = []
+        clip_files =
 
         for idx, scene in enumerate(script_data["scenes"][:8]):
             STATUS["message"] = f"Creating scene {idx + 1} of 8..."
@@ -235,38 +219,3 @@ HTML_PAGE = (
     "a.dl{display:inline-block;margin-top:20px;background:#00b4d8;color:white;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:bold}</style>"
     "</head><body><div class='card'><h2>K-Pop Drama Studio (English)</h2>"
     "<p>Next Episode: <b>{{ episode }} / 40</b></p>"
-    "<form action='/generate' method='post'><button type='submit' {% if running %}disabled{% endif %}>"
-    "{% if running %}Working... Please wait{% else %}Generate Dynamic Episode{% endif %}</button></form>"
-    "{% if message %}<p style='margin-top:20px;color:#90be6d'>{{ message }}</p>{% endif %}"
-    "{% if has_video and not running %}<a class='dl' href='/download'>Download Ready Video (.mp4)</a>{% endif %}"
-    "</div></body></html>"
-)
-
-@app.route("/", methods=["GET"])
-def index():
-    state = load_state()
-    return render_template_string(
-        HTML_PAGE,
-        episode=state["episode"],
-        has_video=os.path.exists(LATEST_VIDEO),
-        running=STATUS["running"],
-        message=STATUS["message"]
-    )
-
-@app.route("/generate", methods=["GET", "POST"])
-def generate():
-    if not STATUS["running"]:
-        STATUS["running"] = True
-        STATUS["message"] = "Starting dynamic episode..."
-        threading.Thread(target=build_episode_worker, daemon=True).start()
-    return redirect(url_for("index"))
-
-@app.route("/download", methods=["GET"])
-def download():
-    if os.path.exists(LATEST_VIDEO):
-        return send_file(LATEST_VIDEO, as_attachment=True)
-    return "Video not found", 404
-
-port = int(os.environ.get("PORT", 10000))
-app.run(host="0.0.0.0", port=port)
-
