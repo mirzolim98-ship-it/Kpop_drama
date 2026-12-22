@@ -200,6 +200,25 @@ HTML_PAGE = (
     "{% if has_video and not running %}<a class='dl' href='/download'>Download Ready Video (.mp4)</a>{% endif %}"
     "</div></body></html>"
 )
+@app.route("/", methods=["GET"])
+def index():
+    state = load_state()
+    return render_template_string(
+        HTML_PAGE,
+        episode=state["episode"],
+        has_video=os.path.exists(LATEST_VIDEO),
+        running=STATUS["running"],
+        message=STATUS["message"]
+    )
+
+@app.route("/generate", methods=["POST"])
+def generate():
+    if not STATUS["running"]:
+        STATUS["running"] = True
+        STATUS["message"] = "Starting episode generation..."
+        threading.Thread(target=build_episode_worker, daemon=True).start()
+    return redirect(url_for("index"))
+
 @app.route("/download", methods=["GET"])
 def download():
     if os.path.exists(LATEST_VIDEO):
@@ -208,3 +227,4 @@ def download():
 
 port = int(os.environ.get("PORT", 10000))
 app.run(host="0.0.0.0", port=port)
+
