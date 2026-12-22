@@ -14,6 +14,7 @@ from google import genai
 app = Flask(__name__)
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "")
 client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 STATE_FILE = "episode_state.json"
@@ -80,14 +81,11 @@ async def generate_tts(text, out_audio):
     communicate = edge_tts.Communicate(text, "en-US-AvaNeural", rate="+5%")
     await communicate.save(out_audio)
 
-POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "")
-
 def download_image(prompt, out_img, seed):
     clean_prompt = f"{prompt[:320]}, 3D semi-realistic K-drama style, cinematic lighting, 8k, no text"
     encoded = urllib.parse.quote(clean_prompt, safe="")
-    host = "https://pollinations.ai"
-    path = "/image/"
-    url = host + path + encoded + f"?width=720&height=1280&seed={seed}&nologo=true"
+    base_url = "".join(["https://", "gen.", "pollinations.ai", "/image/"])
+    url = f"{base_url}{encoded}?width=720&height=1280&seed={seed}&nologo=true"
     headers = {"Authorization": f"Bearer {POLLINATIONS_API_KEY}"} if POLLINATIONS_API_KEY else {}
     for attempt in range(3):
         try:
@@ -99,7 +97,7 @@ def download_image(prompt, out_img, seed):
         except Exception as e:
             if attempt == 2:
                 raise e
-            time.sleep(5)
+            time.sleep(4)
 
 def get_audio_duration(ffmpeg_exe, audio_path):
     cmd = [ffmpeg_exe, "-i", audio_path]
@@ -237,16 +235,3 @@ def index():
 def generate():
     if not STATUS["running"]:
         STATUS["running"] = True
-        STATUS["message"] = "Starting episode generation..."
-        threading.Thread(target=build_episode_worker, daemon=True).start()
-    return redirect(url_for("index"))
-
-@app.route("/download", methods=["GET"])
-def download():
-    if os.path.exists(LATEST_VIDEO):
-        return send_file(LATEST_VIDEO, as_attachment=True)
-    return "Video not found", 404
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", port=port)
