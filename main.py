@@ -72,7 +72,7 @@ async def generate_tts(text, out_audio):
     await communicate.save(out_audio)
 
 def download_image(prompt, out_img, seed):
-    full_prompt = f"{prompt}, 3D semi-realistic K-drama style, cinematic lighting, 8k, no text, no watermark"
+    full_prompt = f"{prompt[:380]}, 3D semi-realistic K-drama style, cinematic lighting, 8k, no text"
     encoded = urllib.parse.quote(full_prompt)
     url = f"https://pollinations.ai{encoded}?width=720&height=1280&seed={seed}&nologo=true&model=flux"
     resp = requests.get(url, timeout=90)
