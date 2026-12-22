@@ -60,11 +60,22 @@ def generate_script(episode, last_summary):
         "Create a gripping 35-40 second vertical short drama script divided into exactly 6 scenes (about 6 seconds per scene).\n"
         "Return ONLY valid JSON with keys: title, summary, and scenes (list of 6 objects with narration and image_prompt)."
     )
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config={"response_mime_type": "application/json"},
-    )
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
+    last_err = None
+    for model_name in models_to_try:
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config={"response_mime_type": "application/json"},
+                )
+                return json.loads(response.text.strip())
+            except Exception as e:
+                last_err = e
+                time.sleep(3)
+    raise last_err
+
     return json.loads(response.text.strip())
 
 async def generate_tts(text, out_audio):
