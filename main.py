@@ -1,4 +1,4 @@
-[22.12.2026 10:30] Mirzaolim Mamajonov: import os
+import os
 import json
 import asyncio
 import urllib.parse
