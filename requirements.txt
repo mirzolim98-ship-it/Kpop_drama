@@ -1,7 +1,10 @@
-flask
-google-genai
-requests
+Flask
 edge-tts
 imageio-ffmpeg
-pillow
+Pillow
 openai
+google-genai
+requests
+google-api-python-client
+google-auth
+gunicorn
