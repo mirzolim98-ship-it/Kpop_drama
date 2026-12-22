@@ -80,16 +80,18 @@ async def generate_tts(text, out_audio):
     communicate = edge_tts.Communicate(text, "en-US-AvaNeural", rate="+5%")
     await communicate.save(out_audio)
 
+POLLINATIONS_API_KEY = os.environ.get("POLLINATIONS_API_KEY", "")
+
 def download_image(prompt, out_img, seed):
-    time.sleep(2)
     clean_prompt = f"{prompt[:320]}, 3D semi-realistic K-drama style, cinematic lighting, 8k, no text"
     encoded = urllib.parse.quote(clean_prompt, safe="")
-    host = "https://image.pollinations.ai"
-    path = "/prompt/"
+    host = "https://pollinations.ai"
+    path = "/image/"
     url = host + path + encoded + f"?width=720&height=1280&seed={seed}&nologo=true"
+    headers = {"Authorization": f"Bearer {POLLINATIONS_API_KEY}"} if POLLINATIONS_API_KEY else {}
     for attempt in range(3):
         try:
-            resp = requests.get(url, timeout=90)
+            resp = requests.get(url, headers=headers, timeout=90)
             resp.raise_for_status()
             with open(out_img, "wb") as f:
                 f.write(resp.content)
@@ -97,7 +99,7 @@ def download_image(prompt, out_img, seed):
         except Exception as e:
             if attempt == 2:
                 raise e
-            time.sleep(4)
+            time.sleep(5)
 
 def get_audio_duration(ffmpeg_exe, audio_path):
     cmd = [ffmpeg_exe, "-i", audio_path]
