@@ -61,7 +61,7 @@ def generate_script(episode, last_summary):
         "Create a gripping 35-40 second vertical short drama script divided into exactly 6 scenes (about 6 seconds per scene).\n"
         "Return ONLY valid JSON with keys: title, summary, and scenes (list of 6 objects with narration and image_prompt)."
     )
-    models_to_try = ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"]
+    models_to_try = ["gemini-3.5-flash-lite"]
     last_err = None
     for model_name in models_to_try:
         for attempt in range(2):
